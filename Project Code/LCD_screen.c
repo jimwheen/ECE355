@@ -669,7 +669,7 @@ void oled_Write( unsigned char Value )
 
 void myGPIOB_Init( void )
 {
-	/* Enable clock for GPIOC peripheral */
+	/* Enable clock for GPIOB peripheral */
 	RCC->AHBENR |= RCC_AHBENR_GPIOBEN;
 
 	/* Clear all of the MODER registers*/
