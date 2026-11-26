@@ -91,10 +91,10 @@ int main(int argc, char* argv[])
 	SystemClock48MHz(); /* Speed up System Clock to 48Mhz */
 	myGPIOA_Init();
     myADC_Init();
-	
+
 	while (1)
 	{
-        //print value
+        trace_printf("Potentiometer: %u \n", myADC_Read());
 	}
 }
 
@@ -123,13 +123,15 @@ void myADC_Init( void ){
 	RCC->APB2ENR |= RCC_APB2ENR_ADCEN;
 
     /* Enable asynchronous clock for ADC */
-    ADC1->CFGR2 &= ~(ADC_CFGR2_CKMODE);
+	ADC1->CFGR2 &= ~(ADC_CFGR2_CKMODE);			// make the ADC use the oscillator
+	RCC->CR2 |= RCC_CR2_HSI14ON;                // Turn on HSI14 oscillator 
+	while ((RCC->CR2 & RCC_CR2_HSI14RDY) == 0); // Wait until HSI14 is ready
 
     myADC_Disable();
     myADC_Calibrate();
 
     /* Configuration */
-    ADC1->CFGR1 &= ~(ADC_CFGR1_RES);    //setting the data resolution of ADC to 12 bits (max) by setting it to 00 
+    ADC1->CFGR1 &= ~(ADC_CFGR1_RES);    //setting the data resolution of ADC to 12 bits (max) by setting it to 00
     ADC1->CFGR1 &= ~(ADC_CFGR1_ALIGN);  //Right alignment (DAC later on expects a right aligned value, so kept it consistent)
     ADC1->CFGR1 |= ADC_CFGR1_OVRMOD;    //Contents are overwritten when an overrun is detected. We want the newest value to be held
     ADC1->CFGR1 |= ADC_CFGR1_CONT;      //Continuous conversion mode. Potentiometer's value should continuously be converted
@@ -143,18 +145,23 @@ void myADC_Init( void ){
 
 
 void myADC_Disable( void ){
-    /* 1. Check that ADSTART=0 in the ADC_CR register to ensure that no conversion is ongoing */
-    if ((ADC1->CR & ADC_CR_ADSTART) != 0){         //if ADstart is not 0
-        ADC1->CR |= ADC_CR_ADSTP;                  //Request a stop 
-        while ((ADC1->CR & ADC_CR_ADSTP) !=0);     //wait until hardware resets ADSTP automatically
+	/* Check if the ADC is not already disabled */
+    if((ADC1->CR & ADC_CR_ADEN)!= 0){
+
+    	/* 1. Check that ADSTART=0 in the ADC_CR register to ensure that no conversion is ongoing */
+		if ((ADC1->CR & ADC_CR_ADSTART) != 0){         //if ADstart is not 0
+			ADC1->CR |= ADC_CR_ADSTP;                  //Request a stop
+			while ((ADC1->CR & ADC_CR_ADSTP) !=0);     //wait until hardware resets ADSTP automatically
+		}
+
+
+		/* 2. Set ADDIS=1 in the ADC_CR register. */
+		ADC1->CR |= ADC_CR_ADDIS;
+
+		/* 3. If required by the application, wait until ADEN=0 in the ADC_CR register, indicating that
+			the ADC is fully disabled (ADDIS is automatically reset once ADEN=0). */
+		while((ADC1->CR & ADC_CR_ADEN) != 0);
     }
-
-    /* 2. Set ADDIS=1 in the ADC_CR register. */
-    ADC1->CR |= ADC_CR_ADDIS;
-
-    /* 3. If required by the application, wait until ADEN=0 in the ADC_CR register, indicating that
-        the ADC is fully disabled (ADDIS is automatically reset once ADEN=0). */
-    while((ADC1->CR & ADC_CR_ADEN) != 0);
 }
 
 void myADC_Calibrate( void ){ //this should probably just return the value
@@ -169,7 +176,7 @@ void myADC_Calibrate( void ){ //this should probably just return the value
     /* 3. Wait until ADCAL=0 */
     while((ADC1->CR & ADC_CR_ADCAL) != 0);
 
-    /* 4. The calibration factor can be read from bits 6:0 of ADC_DR */ 
+    /* 4. The calibration factor can be read from bits 6:0 of ADC_DR */
     CalibrationFactor = (ADC1->DR & 0x7F); //Do we even need to read this?
 
 }
@@ -189,5 +196,3 @@ uint16_t myADC_Read(void){
 }
 
 #pragma GCC diagnostic pop
-
-
