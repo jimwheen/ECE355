@@ -21,17 +21,15 @@
 #pragma GCC diagnostic ignored "-Wreturn-type"
 
 
-volatile unsigned int Freq = 0;  // Measured Frequency value
+volatile unsigned int Freq = 0;     // Measured Frequency value
 
-volatile unsigned int Res = 0;   // Measured resistance value in ohm
+volatile unsigned int Res = 0;      // Measured resistance value in ohm
 
-volatile uint8_t CalibrationFactor; // Not displayed, but calibration factor for the ADC
+volatile uint16_t edgeCount = 0;    //If 0, first edge not detected, if 1, first edge detected
 
-volatile uint16_t edgeCount = 0; //If 0, first edge not detected, if 1, first edge detected
+volatile uint16_t lastpress = 0;    // Time of T6 at last press (debounce)
 
-volatile uint16_t lastpress = 0;
-
-volatile uint8_t activeChannel = 0;
+volatile uint8_t activeChannel = 0; // Which channel we are recording with TIM2. (0= Function generator/PB2/EXTI2 , 1= 555 Timer/PB3/EXTI3 )
 
 /* Clock prescaler for TIM3 timer: This makes it so 1 = 1ms. 48Mhz cpu clock / 48 000 - 1 = 1,000 ticks per second (-1 for 0 indexing) */
 #define myTIM3_PRESCALER ((uint16_t)47999)
@@ -39,7 +37,7 @@ volatile uint8_t activeChannel = 0;
 /* Clock prescaler for TIM2 timer: no prescaling */
 #define myTIM2_PRESCALER ((uint16_t)0x0000)
 
-/* Clock prescaler for TIM6 timer: no prescaling */
+/* Clock prescaler for TIM6 timer: This makes it so 1 = 1ms. 48Mhz cpu clock / 48 000 - 1 = 1,000 ticks per second (-1 for 0 indexing) */
 #define myTIM6_PRESCALER ((uint16_t)47999)
 
 /* Initial delay count for TIM3 timer, max value so delay is never bigger than overflow*/
@@ -316,7 +314,7 @@ int main(int argc, char* argv[])
 	while (1)
 	{
         uint32_t ADC_val = myADC_Read();
-		/* Convert latest 12-bit ADC reading (0..4095) to ohms (0..POT_MAX_OHMS) */
+		/* Convert latest 12-bit ADC reading (0-4095) to ohms (0-5000) */
 		Res =  (unsigned int)((ADC_val * POT_MAX_OHMS) / ADC_MAX_VALUE);
 		dac_Set_12Bit(ADC_val);
 
@@ -431,7 +429,7 @@ void myTIM6_Init( void )
 	/* Enable clock for TIM6 peripheral */
 	RCC->APB1ENR |= RCC_APB1ENR_TIM6EN;
 
-	/* Configure TIM6: buffer auto-reload, count up, no stop on overflow, enable update events, no interrupts */
+	/* Configure TIM6: enable counter, not one pulse mode, no interrupts */
 	TIM6->CR1 = TIM_CR1_CEN;
 
 	/* Set clock pre-scaler value (this is to make 1 clock = 1ms) */
@@ -465,7 +463,7 @@ void myEXTI_Init()
     /* Enable EXTI0,1 interrupts in NVIC */
     NVIC_EnableIRQ(EXTI0_1_IRQn);
 
-	/* Enable EXTI2,2 interrupts in NVIC */
+	/* Enable EXTI2,3 interrupts in NVIC */
 	NVIC_EnableIRQ(EXTI2_3_IRQn);
 }
 
@@ -489,14 +487,14 @@ void EXTI0_1_IRQHandler()
 			if (activeChannel == 0)
 			{
 				activeChannel = 1;
-				EXTI->IMR &= ~EXTI_IMR_MR2; /* Mask PB2 ie dont allow it to get to NVIC (oscilliscope reading)*/
+				EXTI->IMR &= ~EXTI_IMR_MR2; /* Mask PB2 ie dont allow it to get to NVIC (Disable Function Generator reading)*/
 				EXTI->PR = EXTI_PR_PR3;		/* Clear pending flag for PB3 */
 				EXTI->IMR |= EXTI_IMR_MR3;  /* Unmask PB3 */
 			}
 			else
 			{
 				activeChannel = 0;
-				EXTI->IMR &= ~EXTI_IMR_MR3; /* Mask PB3 ie dont allow it to get to NVIC (555 timer reading)*/
+				EXTI->IMR &= ~EXTI_IMR_MR3; /* Mask PB3 ie dont allow it to get to NVIC (Disable 555 timer reading)*/
 				EXTI->PR = EXTI_PR_PR2;		/* Clear pending flag for PB2 */
 				EXTI->IMR |= EXTI_IMR_MR2;  /* Unmask PB2 */
 			}
@@ -509,7 +507,7 @@ void EXTI0_1_IRQHandler()
 
 void EXTI2_3_IRQHandler()
 {
-	float edgeClock = 0; //
+	float edgeClock = 0; 
 
 	/* Check if EXTI2 or EXTI3 interrupt pending flag is indeed set */
 	if ((EXTI->PR & (EXTI_PR_PR2 | EXTI_PR_PR3)) != 0)
@@ -532,7 +530,7 @@ void EXTI2_3_IRQHandler()
         }
 	}
 
-	// Clear EXTI2 interrupt pending flag (EXTI->PR) by writing 1
+	// Clear EXTI2 and EXTI3 interrupt pending flag (EXTI->PR) by writing 1
 	EXTI->PR = (EXTI_PR_PR2 | EXTI_PR_PR3);
 }
 
@@ -567,8 +565,6 @@ void delay(uint32_t delayMS)
 	/* Stop timer*/
 	TIM3->CR1 &= ~(TIM_CR1_CEN);
 }
-
-
 
 //
 // Display Functions
@@ -605,7 +601,7 @@ void refresh_OLED( void )
     }
 
     if(activeChannel == 0){
-    	snprintf( (char *)Buffer, sizeof( Buffer ), "Reading: Osc" );
+    	snprintf( (char *)Buffer, sizeof( Buffer ), "Reading: Gen" );
     }
     else{
     	snprintf( (char *)Buffer, sizeof( Buffer ), "Reading: 555" );
@@ -655,10 +651,8 @@ void refresh_OLED( void )
         		oled_Write_Data(Characters[c][col]);
         		current_col++;
     	}
-
-    
     }
-    /* Wait for ~100 ms (for example) to get ~10 frames/sec refresh rate */
+    /* Wait for ~100 ms to get ~10 frames/sec refresh rate */
     delay(100);
 }
 
@@ -777,23 +771,6 @@ void oled_config( void )
         oled_Write_Cmd( oled_init_cmds[i] );
     }
 
-
-    /*
-    for ( uint8_t page = 0xB0; page <= 0xB7; page++ )
-    {
-    	oled_Write_Cmd(page);
-    }
-    	for ( uint8_t Useg = 0x10; Useg <= 0x17; Useg++ )
-    	{
-    		oled_Write_Cmd(Useg);
-    	}
-    		for ( uint8_t Lseg = 0x00; Lseg <= 0x0F; Lseg++ )
-    		{
-    			oled_Write_Cmd(Lseg);
-    			oled_Write_Data(0x00);
-    		}
-	*/
-
     /* Fill LED Display data memory (GDDRAM) with zeros: */
     for ( uint8_t page = 0xB0; page <= 0xB7; page++ )
     {
@@ -837,8 +814,8 @@ void myADC_Init( void ){
 	RCC->APB2ENR |= RCC_APB2ENR_ADCEN;
 
     /* Enable asynchronous clock for ADC */
-	ADC1->CFGR2 &= ~(ADC_CFGR2_CKMODE);			// make the ADC use the oscillator
-	RCC->CR2 |= RCC_CR2_HSI14ON;                // Turn on HSI14 oscillator
+	ADC1->CFGR2 &= ~(ADC_CFGR2_CKMODE);			// make the ADC use the dedicated asynch clock
+	RCC->CR2 |= RCC_CR2_HSI14ON;                // Turn on HSI14 asynch clock
 	while ((RCC->CR2 & RCC_CR2_HSI14RDY) == 0); // Wait until HSI14 is ready
 
     myADC_Disable();	//Configuration can only occur when the ADC is disabled first
@@ -877,7 +854,7 @@ void myADC_Disable( void ){
     }
 }
 
-void myADC_Calibrate( void ){ //this should probably just return the value
+void myADC_Calibrate( void ){ 
     /* 1. Ensure that ADEN=0. */
     if ((ADC1->CR & ADC_CR_ADEN) != 0) {
         myADC_Disable();
@@ -888,10 +865,6 @@ void myADC_Calibrate( void ){ //this should probably just return the value
 
     /* 3. Wait until ADCAL=0 */
     while((ADC1->CR & ADC_CR_ADCAL) != 0);
-
-    /* 4. The calibration factor can be read from bits 6:0 of ADC_DR */
-    CalibrationFactor = (ADC1->DR & 0x7F); //Do we even need to read this?
-
 }
 
 void myADC_Enable( void ){
