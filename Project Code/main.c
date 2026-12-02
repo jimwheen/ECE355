@@ -23,24 +23,33 @@
 
 volatile unsigned int Freq = 0;  // Measured Frequency value
 
-unsigned int Res = 0;   // Measured resistance value in ohm
+volatile unsigned int Res = 0;   // Measured resistance value in ohm
 
 volatile uint8_t CalibrationFactor; // Not displayed, but calibration factor for the ADC
 
 volatile uint16_t edgeCount = 0; //If 0, first edge not detected, if 1, first edge detected
 
+volatile uint16_t lastpress = 0;
+
+volatile uint8_t activeChannel = 0;
+
 /* Clock prescaler for TIM3 timer: This makes it so 1 = 1ms. 48Mhz cpu clock / 48 000 - 1 = 1,000 ticks per second (-1 for 0 indexing) */
 #define myTIM3_PRESCALER ((uint16_t)47999)
-
-/* Initial delay count for TIM3 timer, max value so delay is never bigger than overflow*/
-#define myTIM3_PERIOD ((uint32_t)0xFFFF)
 
 /* Clock prescaler for TIM2 timer: no prescaling */
 #define myTIM2_PRESCALER ((uint16_t)0x0000)
 
+/* Clock prescaler for TIM6 timer: no prescaling */
+#define myTIM6_PRESCALER ((uint16_t)47999)
+
+/* Initial delay count for TIM3 timer, max value so delay is never bigger than overflow*/
+#define myTIM3_PERIOD ((uint32_t)0xFFFFFFFF)
+
 /* Maximum possible setting for overflow */
 #define myTIM2_PERIOD ((uint32_t)0xFFFFFFFF)
 
+/* Maximum possible setting for overflow */
+#define myTIM6_PERIOD ((uint16_t)0xFFFF)
 
 /* Max resistance of the potentiometer in ohm */
 #define POT_MAX_OHMS ((uint32_t)5000)
@@ -48,7 +57,7 @@ volatile uint16_t edgeCount = 0; //If 0, first edge not detected, if 1, first ed
 /* ADC max resolution */
 #define ADC_MAX_VALUE ((uint32_t)4095)
 
-//For Oled Screen
+/* Display Functions */
 void oled_Write(unsigned char);
 void oled_Write_Cmd(unsigned char);
 void oled_Write_Data(unsigned char);
@@ -56,24 +65,26 @@ void oled_config(void);
 void refresh_OLED(void);
 void delay(uint32_t);
 
-void myGPIOA_Init( void );
-void myGPIOB_Init( void );
+/* GPIO & Timer Inits */
+void myGPIOA_Init(void);
+void myGPIOB_Init(void);
 
 void myTIM2_Init(void);
-void myTIM3_Init( void );
+void myTIM3_Init(void);
+void myTIM6_Init(void);
 
-//for DAC
-void myDAC_Init( void );
+/* DAC Functions */
+void myDAC_Init(void);
 void dac_Set_12Bit(uint16_t val);
 
-//for ADC
-void myADC_Init( void );
-void myADC_Disable( void );
-void myADC_Enable( void );
-void myADC_Calibrate( void );
+/* ADC Functions */
+void myADC_Init(void);
+void myADC_Disable(void);
+void myADC_Enable(void);
+void myADC_Calibrate(void);
 uint16_t myADC_Read(void);
 
-//For Freq
+/* EXTI Inits */
 void myEXTI_Init(void);
 
 
@@ -283,17 +294,20 @@ void SystemClock48MHz( void )
 
 int main(int argc, char* argv[])
 {
-    RCC->APB2ENR |= RCC_APB2ENR_SYSCFGCOMPEN; /* Enable system config clock for EXTI */
 	SystemClock48MHz(); /* Speed up System Clock to 48Mhz */
-	myTIM2_Init(); /* Initialize timer TIM2 */
+
+    RCC->APB2ENR |= RCC_APB2ENR_SYSCFGCOMPEN; /* Enable system config clock for EXTI */
+
+	myTIM2_Init();  /* Initialize timer TIM2 */
 	myTIM3_Init(); 	/* Initialize TIM3 */
+    myTIM6_Init(); 	/* Initialize TIM6 */
 	myGPIOA_Init(); /* Initialize GPIOA */
 	myGPIOB_Init(); /* Initialize GPIOB */
 	oled_config();	/* Initialize OLED Configurations */
 
-	myDAC_Init();
-	myADC_Init();
-	myEXTI_Init(); /* Initialize EXTI */
+	myDAC_Init();	/* Initialize DAC */
+	myADC_Init();	/* ADC */
+	myEXTI_Init(); 	/* Initialize EXTI */
 
 	// 4095 is max voltage so 3.3V
 	dac_Set_12Bit(4095);
@@ -301,12 +315,61 @@ int main(int argc, char* argv[])
 
 	while (1)
 	{
+        uint32_t ADC_val = myADC_Read();
 		/* Convert latest 12-bit ADC reading (0..4095) to ohms (0..POT_MAX_OHMS) */
-		Res =  (unsigned int)(((uint32_t)myADC_Read() * POT_MAX_OHMS) / ADC_MAX_VALUE);
+		Res =  (unsigned int)((ADC_val * POT_MAX_OHMS) / ADC_MAX_VALUE);
+		dac_Set_12Bit(ADC_val);
 
 		refresh_OLED(); /* Refresh Screen continuously */
 	}
 }
+
+
+/** ------ Initialization Functions ------ **/
+void myGPIOA_Init( void )
+{
+	/* Enable clock for GPIOA peripheral registers*/
+	RCC->AHBENR |= RCC_AHBENR_GPIOAEN;
+
+	/* Clear the MODER register for PA1 and set PA0 to input*/
+	GPIOA->MODER &= ~(GPIO_MODER_MODER0 | GPIO_MODER_MODER1);
+
+	/* Configure PA1 as analog (moder=11)*/
+	GPIOA->MODER |= (GPIO_MODER_MODER1);
+
+	/* Ensure push-pull mode selected for PA1 */
+	GPIOA->OTYPER &= ~(GPIO_OTYPER_OT_1);
+
+	/* Ensure no pull-up/pull-down for PA0 and PA1 */
+	GPIOA->PUPDR &= ~(GPIO_PUPDR_PUPDR0 | GPIO_PUPDR_PUPDR1);
+
+}
+
+void myGPIOB_Init( void )
+{
+	/* Enable clock for GPIOB peripheral */
+	RCC->AHBENR |= RCC_AHBENR_GPIOBEN;
+
+	/* Clear all of the MODER registers*/
+	GPIOB->MODER &= ~(GPIO_MODER_MODER2 | GPIO_MODER_MODER3 | GPIO_MODER_MODER8 | GPIO_MODER_MODER9 | GPIO_MODER_MODER11 | GPIO_MODER_MODER13 | GPIO_MODER_MODER15);
+
+	/* Configure PB8, PB9 and PB11 as outputs & PB13 and PB15 as Alternate Functions and leave PB2 & PB3 as input*/
+	GPIOB->MODER |= (GPIO_MODER_MODER8_0 | GPIO_MODER_MODER9_0 | GPIO_MODER_MODER11_0 | GPIO_MODER_MODER13_1 | GPIO_MODER_MODER15_1);
+
+	/* Ensure push-pull mode selected for PB8, PB9, PB11, PB13 and PB15 */
+	GPIOB->OTYPER &= ~(GPIO_OTYPER_OT_8 | GPIO_OTYPER_OT_9 | GPIO_OTYPER_OT_11 | GPIO_OTYPER_OT_13 | GPIO_OTYPER_OT_15);
+
+	/* Setting high-speed mode for PB8, PB9, PB11, PB13 and PB15 : ie setting the speed register to 11*/
+	GPIOB->OSPEEDR |= (GPIO_OSPEEDER_OSPEEDR8 | GPIO_OSPEEDER_OSPEEDR9 | GPIO_OSPEEDER_OSPEEDR11 | GPIO_OSPEEDER_OSPEEDR13 | GPIO_OSPEEDER_OSPEEDR15);
+
+	/* Ensure no pull-up/pull-down for PB2, PB3, PB8, PB9, PB11, PB13 and PB15 */
+	GPIOB->PUPDR &= ~(GPIO_PUPDR_PUPDR2 | GPIO_PUPDR_PUPDR3 | GPIO_PUPDR_PUPDR8 | GPIO_PUPDR_PUPDR9 | GPIO_PUPDR_PUPDR11 | GPIO_PUPDR_PUPDR13 | GPIO_PUPDR_PUPDR15);
+
+	//Pins 8-15 use the high register (AFR[1]), then it is set to 0, the basic value
+	GPIOB->AFR[1] &= ~(GPIO_AFRH_AFSEL13);
+	GPIOB->AFR[1] &= ~(GPIO_AFRH_AFSEL15);
+}
+
 
 
 void myTIM2_Init()
@@ -315,7 +378,6 @@ void myTIM2_Init()
 
 	/* Enable clock for TIM2 peripheral */
 	RCC->APB1ENR |= RCC_APB1ENR_TIM2EN; //turns the clock on for the timer2
-
 
 	/* Configure TIM2: buffer auto-reload, count up, stop on overflow,
 	* enable update events, interrupt on overflow only */
@@ -346,99 +408,12 @@ void myTIM2_Init()
 	TIM2->DIER |= TIM_DIER_UIE; //allows a signal from the peripheral to be sent to the NVIC
 }
 
-
-void myEXTI_Init()
-{
-	/* Map EXTI2 line to PB2 */ /* Note we changed this to 1 from 0 */
-	SYSCFG->EXTICR[0] = SYSCFG_EXTICR1_EXTI2_PB;
-
-	/* EXTI2 line interrupts: set rising-edge trigger */
-	EXTI->RTSR |= EXTI_RTSR_TR2;
-
-	/* Unmask interrupts from EXTI2 line */
-	EXTI->IMR |= EXTI_IMR_MR2;
-
-	/* Assign EXTI2 interrupt priority = 0 in NVIC */
-	NVIC_SetPriority(EXTI2_3_IRQn, 0);
-
-	/* Enable EXTI2 interrupts in NVIC */
-	NVIC_EnableIRQ(EXTI2_3_IRQn);
-}
-
-void EXTI2_3_IRQHandler()
-
-{
-
-	float edgeClock = 0; //
-	float edgeTime = 0; //
-
-	/* Check if EXTI2 interrupt pending flag is indeed set */
-	if ((EXTI->PR & EXTI_PR_PR2) != 0)
-	{
-		// 1. If this is the first edge:
-		if (edgeCount == 0) {
-
-		// - Clear count register (TIM2->CNT).
-		TIM2->CNT &= ~TIM_CNT_CNT; //make sure all bits are 0
-
-		// - Start timer (TIM2->CR1).
-		TIM2->CR1 |= TIM_CR1_CEN; //start the timer
-		edgeCount++; //begin counting how long until the next rising edge
-	}
-
-	//    Else (this is the second edge):
-	else{
-
-	// - Stop timer (TIM2->CR1).
-	TIM2->CR1 &= ~(TIM_CR1_CEN); //disable the timer
-
-	// - Read out count register (TIM2->CNT).
-	edgeClock = TIM2->CNT; //move the count to a local variable
-	Freq = SystemCoreClock / edgeClock; //calculating frequency of the measured time if s = 1/f, ie total ticks per second / ticks counted
-	edgeTime = edgeClock / SystemCoreClock; //calculating time of the amount of ticks counted. Ie ticks counted/total ticks per second
-	//trace_printf("Edge Frequency: %f \n", edgeFreq); //print
-	//trace_printf("Edge Time: %f \n", edgeTime); //print
-	edgeCount = 0;
-
-	}
-	}
-
-	// 2. Clear EXTI2 interrupt pending flag (EXTI->PR).
-	// NOTE: A pending register (PR) bit is cleared
-	// by writing 1 to it.
-	EXTI->PR |= EXTI_PR_PR2;
-}
-
-void TIM2_IRQHandler()
-
-{
-
-/* Check if update interrupt flag is indeed set */
-
-if ((TIM2->SR & TIM_SR_UIF) != 0) //has tim2 generated an interrupt request and was it overflow
-
-{
-trace_printf("\n*** Overflow! ***\n");
-/* Clear update interrupt flag */
-TIM2->SR &= ~TIM_SR_UIF; //clears the tim 2 status register. Basically just writes 0 to only the first bit
-
-/* Restart stopped timer */
-TIM2->CR1 |= TIM_CR1_CEN; //reenable the timer
-}
-
-}
-
-//
-// TIM3 Delay Functions
-//
-
 void myTIM3_Init( void )
 {
 	/* Enable clock for TIM3 peripheral */
 	RCC->APB1ENR |= RCC_APB1ENR_TIM3EN;
 
-	/* Configure TIM3: buffer auto-reload, count up, stop on overflow,
-	 * enable update events, no interrupts */
+	/* Configure TIM3: buffer auto-reload, count up, stop on overflow, enable update events, no interrupts */
 	TIM3->CR1 = ((uint16_t)0x008C);
 
 	/* Set clock pre-scaler value (this is to make 1 clock = 1ms) */
@@ -451,6 +426,129 @@ void myTIM3_Init( void )
 	TIM3->EGR = ((uint16_t)0x0001);
 }
 
+void myTIM6_Init( void )
+{
+	/* Enable clock for TIM6 peripheral */
+	RCC->APB1ENR |= RCC_APB1ENR_TIM6EN;
+
+	/* Configure TIM6: buffer auto-reload, count up, no stop on overflow, enable update events, no interrupts */
+	TIM6->CR1 = TIM_CR1_CEN;
+
+	/* Set clock pre-scaler value (this is to make 1 clock = 1ms) */
+	TIM6->PSC = myTIM6_PRESCALER;
+
+	/* Set auto-reloaded delay (Set to max possible value so we wont reload before delay)*/
+	TIM6->ARR = myTIM6_PERIOD;
+
+	/* Update timer registers */
+	TIM6->EGR = ((uint16_t)0x0001);
+}
+
+void myEXTI_Init()
+{
+	/* Map EXTI0 line to PA0, EXTI2 line to PB2, EXTI3 line to PB3 */
+	SYSCFG->EXTICR[0] = (SYSCFG_EXTICR1_EXTI0_PA | SYSCFG_EXTICR1_EXTI2_PB | SYSCFG_EXTICR1_EXTI3_PB);
+
+	/* EXTI2 line interrupts: set rising-edge trigger */
+	EXTI->RTSR |= (EXTI_RTSR_TR0 | EXTI_RTSR_TR2 | EXTI_RTSR_TR3);
+
+	/* Unmask EXTI0 (button) and EXTI2 (PB2) initially; keep EXTI3 (PB3) masked. Basically blocking PB3 from going into NVIC */
+	EXTI->IMR |= (EXTI_IMR_MR0 | EXTI_IMR_MR2);
+	EXTI->IMR &= ~(EXTI_IMR_MR3);
+
+	/* Assign EXTI0 interrupt priority = 1 in NVIC (note 0 and 1 are grouped, 2 and 3 are grouped, etc.) */
+	NVIC_SetPriority(EXTI0_1_IRQn, 1);
+
+    /* Assign EXTI2 interrupt priority = 0 in NVIC */
+	NVIC_SetPriority(EXTI2_3_IRQn, 0);
+
+    /* Enable EXTI0,1 interrupts in NVIC */
+    NVIC_EnableIRQ(EXTI0_1_IRQn);
+
+	/* Enable EXTI2,2 interrupts in NVIC */
+	NVIC_EnableIRQ(EXTI2_3_IRQn);
+}
+
+void EXTI0_1_IRQHandler()
+{
+    /* Button Pressed */
+	if ((EXTI->PR & EXTI_PR_PR0) != 0)
+	{
+        /* Current TIM6 value */
+        uint16_t now = TIM6->CNT;
+
+        /* De-bounce using TIM6 timer 20ms before next button press */
+        if((uint16_t)(now - lastpress) >= 20){
+            lastpress = now;
+
+		/* Stop timer and reset edge measurement state */
+			TIM2->CR1 &= ~TIM_CR1_CEN;
+			TIM2->CNT  = 0;
+			edgeCount  = 0;
+
+			if (activeChannel == 0)
+			{
+				activeChannel = 1;
+				EXTI->IMR &= ~EXTI_IMR_MR2; /* Mask PB2 ie dont allow it to get to NVIC (oscilliscope reading)*/
+				EXTI->PR = EXTI_PR_PR3;		/* Clear pending flag for PB3 */
+				EXTI->IMR |= EXTI_IMR_MR3;  /* Unmask PB3 */
+			}
+			else
+			{
+				activeChannel = 0;
+				EXTI->IMR &= ~EXTI_IMR_MR3; /* Mask PB3 ie dont allow it to get to NVIC (555 timer reading)*/
+				EXTI->PR = EXTI_PR_PR2;		/* Clear pending flag for PB2 */
+				EXTI->IMR |= EXTI_IMR_MR2;  /* Unmask PB2 */
+			}
+        }
+    }
+	/* Clear EXTI0 pending flag by writing 1 directly */
+	EXTI->PR = EXTI_PR_PR0;
+}
+
+
+void EXTI2_3_IRQHandler()
+{
+	float edgeClock = 0; //
+
+	/* Check if EXTI2 or EXTI3 interrupt pending flag is indeed set */
+	if ((EXTI->PR & (EXTI_PR_PR2 | EXTI_PR_PR3)) != 0)
+	{
+		/* First Clock Edge */
+		if (edgeCount == 0) {
+
+            TIM2->CNT &= ~TIM_CNT_CNT; //make sure all bits are 0
+            TIM2->CR1 |= TIM_CR1_CEN; //start the timer
+            edgeCount = 1; //we have hit the first edge
+	    }
+
+		/* Second Clock Edge */
+        else{
+
+            TIM2->CR1 &= ~(TIM_CR1_CEN); //disable/stop the timer
+            edgeClock = TIM2->CNT; //move the count to a local variable
+            Freq = SystemCoreClock / edgeClock; //calculating frequency of the measured time if s = 1/f, ie total ticks per second / ticks counted
+            edgeCount = 0;
+        }
+	}
+
+	// Clear EXTI2 interrupt pending flag (EXTI->PR) by writing 1
+	EXTI->PR = (EXTI_PR_PR2 | EXTI_PR_PR3);
+}
+
+void TIM2_IRQHandler()
+{
+    /* Check if update interrupt flag is indeed set */
+    if ((TIM2->SR & TIM_SR_UIF) != 0) //has tim2 generated an interrupt request and was it overflow
+    {
+        trace_printf("\n*** Overflow! ***\n");
+        /* Clear update interrupt flag */
+        TIM2->SR &= ~TIM_SR_UIF; //clears the tim 2 status register. Basically just writes 0 to only the first bit
+
+        /* Restart stopped timer */
+        TIM2->CR1 |= TIM_CR1_CEN; //re-enable the timer
+    }
+}
 
 void delay(uint32_t delayMS)
 {
@@ -473,26 +571,16 @@ void delay(uint32_t delayMS)
 
 
 //
-// LED Display Functions
+// Display Functions
 //
 
 void refresh_OLED( void )
-
 {
-
     // Buffer size = at most 16 characters per PAGE + terminating '\0'
     unsigned char Buffer[17];
 
-
     /* Put the character ASCII codes for the LED Display into the Buffer */
-    snprintf( Buffer, sizeof( Buffer ), "Example Values:");
-
-
-    /*
-           - for each c = ASCII code = Buffer[0], Buffer[1], ...,
-             send 8 bytes in Characters[c][0-7] to LED Display
-
-     */
+    snprintf( Buffer, sizeof( Buffer ), "Values:");
 
     /* Select page 0 (ie display row 0)*/
     oled_Write_Cmd(0xB0);
@@ -516,8 +604,30 @@ void refresh_OLED( void )
         }
     }
 
+    if(activeChannel == 0){
+    	snprintf( (char *)Buffer, sizeof( Buffer ), "Reading: Osc" );
+    }
+    else{
+    	snprintf( (char *)Buffer, sizeof( Buffer ), "Reading: 555" );
+    }
+
+        oled_Write_Cmd(0xB2);
+        current_col = 5;
+        for( int i=0; Buffer[i] != '\0'; i++)
+        {
+        	unsigned int c = Buffer[i];
+        	for ( int col = 0; col < 8; col++)
+        	{
+        		oled_Write_Cmd(0x00 | (current_col & 0x0F));
+    			oled_Write_Cmd(0x10 | (current_col >> 4 & 0x0F));
+    			oled_Write_Data(Characters[c][col]);
+    			current_col++;
+        	}
+        }
+
+
     snprintf( (char *)Buffer, sizeof( Buffer ), "R: %5u Ohms", Res );
-    oled_Write_Cmd(0xB2);
+    oled_Write_Cmd(0xB3);
     current_col = 5;
     for( int i=0; Buffer[i] != '\0'; i++)
     {
@@ -531,10 +641,8 @@ void refresh_OLED( void )
     	}
     }
 
-
-
-    snprintf( Buffer, sizeof( Buffer ), "F: %5u Hz", Freq );
-    oled_Write_Cmd(0xB3);
+    snprintf( (char*) Buffer, sizeof( Buffer ), "F: %5u Hz", Freq );
+    oled_Write_Cmd(0xB4);
     current_col = 5;
     for( int i=0; Buffer[i] != '\0'; i++)
     {
@@ -548,14 +656,10 @@ void refresh_OLED( void )
         		current_col++;
     	}
 
-    /* Wait for ~100 ms (for example) to get ~10 frames/sec refresh rate
-
-  	  - Used TIM3 to implement this delay (via polling)
-
-   	*/
+    
     }
+    /* Wait for ~100 ms (for example) to get ~10 frames/sec refresh rate */
     delay(100);
-
 }
 
 
@@ -600,7 +704,6 @@ void oled_Write_Data( unsigned char data )
 
 
 void oled_Write( unsigned char Value )
-
 {
     /* Wait until SPI2 is ready for writing (TXE = 1 in SPI2_SR) */
 	while((SPI2->SR & SPI_SR_TXE) == 0);
@@ -614,60 +717,10 @@ void oled_Write( unsigned char Value )
 	while((SPI2->SR & SPI_SR_TXE) == 0);
 }
 
-void myGPIOA_Init( void )
-{
-	/* Enable clock for GPIOA peripheral registers*/
-	RCC->AHBENR |= RCC_AHBENR_GPIOAEN;
-
-	/* Clear the MODER register*/
-	GPIOA->MODER &= ~(GPIO_MODER_MODER1);
-
-	/* Configure PA1 as analog (moder=11)*/
-	GPIOA->MODER |= (GPIO_MODER_MODER1);
-
-	/* Ensure push-pull mode selected for PA1 */
-	GPIOA->OTYPER &= ~(GPIO_OTYPER_OT_1);
-
-	/* Ensure no pull-up/pull-down for PA1 */
-	GPIOA->PUPDR &= ~(GPIO_PUPDR_PUPDR1);
-
-}
-
-void myGPIOB_Init( void )
-{
-	/* Enable clock for GPIOB peripheral */
-	RCC->AHBENR |= RCC_AHBENR_GPIOBEN;
-
-	/* Clear all of the MODER registers*/
-	GPIOB->MODER &= ~(GPIO_MODER_MODER2 | GPIO_MODER_MODER8 | GPIO_MODER_MODER9 | GPIO_MODER_MODER11 | GPIO_MODER_MODER13 | GPIO_MODER_MODER15);
-
-	/* Configure PB8, PB9 and PB11 as outputs & PB13 and PB15 as Alternate Functions and leave PB2 as input*/
-	GPIOB->MODER |= (GPIO_MODER_MODER8_0 | GPIO_MODER_MODER9_0 | GPIO_MODER_MODER11_0 | GPIO_MODER_MODER13_1 | GPIO_MODER_MODER15_1);
-
-	/* Ensure push-pull mode selected for PB8, PB9, PB11, PB13 and PB15 */
-	GPIOB->OTYPER &= ~(GPIO_OTYPER_OT_8 | GPIO_OTYPER_OT_9 | GPIO_OTYPER_OT_11 | GPIO_OTYPER_OT_13 | GPIO_OTYPER_OT_15);
-
-	/* Setting high-speed mode for PB8, PB9, PB11, PB13 and PB15 : ie setting the speed register to 11*/
-	GPIOB->OSPEEDR |= (GPIO_OSPEEDER_OSPEEDR8 | GPIO_OSPEEDER_OSPEEDR9 | GPIO_OSPEEDER_OSPEEDR11 | GPIO_OSPEEDER_OSPEEDR13 | GPIO_OSPEEDER_OSPEEDR15);
-
-	/* Ensure no pull-up/pull-down for PB8, PB9, PB11, PB13 and PB15 */
-	GPIOB->PUPDR &= ~(GPIO_PUPDR_PUPDR2 | GPIO_PUPDR_PUPDR8 | GPIO_PUPDR_PUPDR9 | GPIO_PUPDR_PUPDR11 | GPIO_PUPDR_PUPDR13 | GPIO_PUPDR_PUPDR15);
-
-	//Pins 8-15 use the high register (AFR[1]), then it is set to 0, the basic value
-	GPIOB->AFR[1] &= ~(GPIO_AFRH_AFSEL13);
-	GPIOB->AFR[1] &= ~(GPIO_AFRH_AFSEL15);
-}
-
-
 
 void oled_config( void )
 {
-
-// Don't forget to enable GPIOB clock in RCC - myGPIOB_Init()
-
-// Don't forget to configure PB13/PB15 as AF0 - myGPIOB_Init()
-
-// Don't forget to enable SPI2 clock in RCC - line below
+	/* Enable SPI2 clock in RCC - line below */
 	RCC->APB1ENR |= RCC_APB1ENR_SPI2EN;
 
     SPI_Handle.Instance = SPI2;
@@ -692,18 +745,13 @@ void oled_config( void )
 
 
 //
-
 // Initialize the SPI interface
-
 //
-
     HAL_SPI_Init( &SPI_Handle );
 
 
 //
-
 // Enable the SPI
-
 //
     __HAL_SPI_ENABLE( &SPI_Handle );
 
@@ -720,33 +768,15 @@ void oled_config( void )
     delay(10);
 
 
-
-
 //
-
 // Send initialization commands to LED Display
-
 //
 
     for ( unsigned int i = 0; i < sizeof( oled_init_cmds ); i++ )
-
     {
-
         oled_Write_Cmd( oled_init_cmds[i] );
-
     }
 
-
-
-    /* Fill LED Display data memory (GDDRAM) with zeros:
-
-       - for each PAGE = 0, 1, ..., 7
-
-           set starting SEG = 0
-
-           call oled_Write_Data( 0x00 ) 128 times
-
-    */
 
     /*
     for ( uint8_t page = 0xB0; page <= 0xB7; page++ )
@@ -764,6 +794,7 @@ void oled_config( void )
     		}
 	*/
 
+    /* Fill LED Display data memory (GDDRAM) with zeros: */
     for ( uint8_t page = 0xB0; page <= 0xB7; page++ )
     {
     	oled_Write_Cmd(page);
@@ -781,8 +812,10 @@ void myDAC_Init( void )
 	/* Enable clock for GPIOA peripheral */
 	RCC->AHBENR |= RCC_AHBENR_GPIOAEN;
 	GPIOA->MODER &= ~GPIO_MODER_MODER4;
+
 	/* Set PA4 to Analog mode (11) */
 	GPIOA->MODER |= (GPIO_MODER_MODER4_0 | GPIO_MODER_MODER4_1);
+
 	/* Ensure no pull-up/pull-down for PA4 */
 	GPIOA->PUPDR &= ~GPIO_PUPDR_PUPDR4;
 
@@ -808,8 +841,8 @@ void myADC_Init( void ){
 	RCC->CR2 |= RCC_CR2_HSI14ON;                // Turn on HSI14 oscillator
 	while ((RCC->CR2 & RCC_CR2_HSI14RDY) == 0); // Wait until HSI14 is ready
 
-    myADC_Disable();
-    myADC_Calibrate();
+    myADC_Disable();	//Configuration can only occur when the ADC is disabled first
+    myADC_Calibrate();	//Run calibration
 
     /* Configuration */
     ADC1->CFGR1 &= ~(ADC_CFGR1_RES);    //setting the data resolution of ADC to 12 bits (max) by setting it to 00
@@ -820,8 +853,8 @@ void myADC_Init( void ){
     ADC1->SMPR |= ADC_SMPR_SMP;         //Sampling time selection set to 239.5 ADC clock cycles. Want the longer sample rate to get more accurate measurements
 
     myADC_Enable();
-    ADC1->CR |= ADC_CR_ADSTART; //Starts the conversion
 
+    ADC1->CR |= ADC_CR_ADSTART; //Starts the conversion
 }
 
 
@@ -834,7 +867,6 @@ void myADC_Disable( void ){
 			ADC1->CR |= ADC_CR_ADSTP;                  //Request a stop
 			while ((ADC1->CR & ADC_CR_ADSTP) !=0);     //wait until hardware resets ADSTP automatically
 		}
-
 
 		/* 2. Set ADDIS=1 in the ADC_CR register. */
 		ADC1->CR |= ADC_CR_ADDIS;
@@ -873,7 +905,7 @@ void myADC_Enable( void ){
 
 uint16_t myADC_Read(void){
     while((ADC1->ISR & ADC_ISR_EOC) == 0);  //waiting for end of conversion flag (EOC) to be 1. ie finished conversion
-    return(uint16_t)(ADC1->DR & 0x0FFF);                 //read the value
+    return(uint16_t)(ADC1->DR & 0x0FFF);	//read the value
 }
 
 
