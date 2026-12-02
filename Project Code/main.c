@@ -373,7 +373,6 @@ void myGPIOB_Init( void )
 void myTIM2_Init()
 
 {
-
 	/* Enable clock for TIM2 peripheral */
 	RCC->APB1ENR |= RCC_APB1ENR_TIM2EN; //turns the clock on for the timer2
 
@@ -475,8 +474,8 @@ void EXTI0_1_IRQHandler()
         /* Current TIM6 value */
         uint16_t now = TIM6->CNT;
 
-        /* De-bounce using TIM6 timer 20ms before next button press */
-        if((uint16_t)(now - lastpress) >= 20){
+        /* De-bounce using TIM6 timer 200ms before next button press */
+        if((uint16_t)(now - lastpress) >= 200){
             lastpress = now;
 
 		/* Stop timer and reset edge measurement state */
@@ -507,7 +506,7 @@ void EXTI0_1_IRQHandler()
 
 void EXTI2_3_IRQHandler()
 {
-	float edgeClock = 0; 
+	float edgeClock = 0;
 
 	/* Check if EXTI2 or EXTI3 interrupt pending flag is indeed set */
 	if ((EXTI->PR & (EXTI_PR_PR2 | EXTI_PR_PR3)) != 0)
@@ -576,7 +575,7 @@ void refresh_OLED( void )
     unsigned char Buffer[17];
 
     /* Put the character ASCII codes for the LED Display into the Buffer */
-    snprintf( Buffer, sizeof( Buffer ), "Values:");
+    snprintf( (char *) Buffer, sizeof( Buffer ), "Values:");
 
     /* Select page 0 (ie display row 0)*/
     oled_Write_Cmd(0xB0);
@@ -659,7 +658,6 @@ void refresh_OLED( void )
 
 void oled_Write_Cmd( unsigned char cmd )
 {
-
      /* make PB8 = CS# = 1 : CS# = Active low Chip Select, setting high makes this device disabled on the bus */
 	GPIOB->BSRR = GPIO_BSRR_BS_8;
 
@@ -775,7 +773,8 @@ void oled_config( void )
     for ( uint8_t page = 0xB0; page <= 0xB7; page++ )
     {
     	oled_Write_Cmd(page);
-    	for ( uint8_t seg = 0; seg < 128; seg++)
+    	/* Display is not exactly 128 columns, need a few extra */
+    	for ( uint8_t seg = 0; seg <= 129; seg++)
     	{
     		oled_Write_Cmd(0x00 | (seg & 0x0F));
     		oled_Write_Cmd(0x10 | (seg >> 4 & 0x0F));
@@ -854,7 +853,7 @@ void myADC_Disable( void ){
     }
 }
 
-void myADC_Calibrate( void ){ 
+void myADC_Calibrate( void ){
     /* 1. Ensure that ADEN=0. */
     if ((ADC1->CR & ADC_CR_ADEN) != 0) {
         myADC_Disable();
