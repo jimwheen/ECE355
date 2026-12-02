@@ -307,9 +307,10 @@ int main(int argc, char* argv[])
 	myADC_Init();	/* ADC */
 	myEXTI_Init(); 	/* Initialize EXTI */
 
-	// 4095 is max voltage so 3.3V
-	dac_Set_12Bit(4095);
+	// 4095 is max voltage so 3.3V (testing)
+	//dac_Set_12Bit(4095);
 
+	trace_printf("Channel,Resistance,Frequency\n");
 
 	while (1)
 	{
@@ -317,6 +318,8 @@ int main(int argc, char* argv[])
 		/* Convert latest 12-bit ADC reading (0-4095) to ohms (0-5000) */
 		Res =  (unsigned int)((ADC_val * POT_MAX_OHMS) / ADC_MAX_VALUE);
 		dac_Set_12Bit(ADC_val);
+
+		trace_printf("%u, %u\n",Res,Freq);
 
 		refresh_OLED(); /* Refresh Screen continuously */
 	}
@@ -326,25 +329,36 @@ int main(int argc, char* argv[])
 /** ------ Initialization Functions ------ **/
 void myGPIOA_Init( void )
 {
+	/*
+	* PA0 = Push Button (input)
+	* PA1 = ADC (input)
+	* PA4 = DAC (output)
+	*/
+
 	/* Enable clock for GPIOA peripheral registers*/
 	RCC->AHBENR |= RCC_AHBENR_GPIOAEN;
 
-	/* Clear the MODER register for PA1 and set PA0 to input*/
-	GPIOA->MODER &= ~(GPIO_MODER_MODER0 | GPIO_MODER_MODER1);
+	/* Clear the MODER register for PA1 & PA4 and set PA0 to input*/
+	GPIOA->MODER &= ~(GPIO_MODER_MODER0 | GPIO_MODER_MODER1 | GPIO_MODER_MODER4);
 
-	/* Configure PA1 as analog (moder=11)*/
-	GPIOA->MODER |= (GPIO_MODER_MODER1);
+	/* Configure PA1 & PA4 as analog (moder=11)*/
+	GPIOA->MODER |= (GPIO_MODER_MODER1 | GPIO_MODER_MODER4);
 
-	/* Ensure push-pull mode selected for PA1 */
-	GPIOA->OTYPER &= ~(GPIO_OTYPER_OT_1);
-
-	/* Ensure no pull-up/pull-down for PA0 and PA1 */
-	GPIOA->PUPDR &= ~(GPIO_PUPDR_PUPDR0 | GPIO_PUPDR_PUPDR1);
-
+	/* Ensure no pull-up/pull-down for PA0 and PA1 and PA4 */
+	GPIOA->PUPDR &= ~(GPIO_PUPDR_PUPDR0 | GPIO_PUPDR_PUPDR1 | GPIO_PUPDR_PUPDR4);
 }
+
+
+
 
 void myGPIOB_Init( void )
 {
+	/*
+	 * PB2 = Function Generator (input)
+	 * PB3 = 555 Timer (input)
+	 * PB8 = 9,11,13,15= Display (outputs)
+	 */
+
 	/* Enable clock for GPIOB peripheral */
 	RCC->AHBENR |= RCC_AHBENR_GPIOBEN;
 
@@ -371,8 +385,9 @@ void myGPIOB_Init( void )
 
 
 void myTIM2_Init()
-
 {
+	/* Timer used for Frequency Measurement */
+
 	/* Enable clock for TIM2 peripheral */
 	RCC->APB1ENR |= RCC_APB1ENR_TIM2EN; //turns the clock on for the timer2
 
@@ -407,6 +422,8 @@ void myTIM2_Init()
 
 void myTIM3_Init( void )
 {
+	/* Timer used for delay */
+
 	/* Enable clock for TIM3 peripheral */
 	RCC->APB1ENR |= RCC_APB1ENR_TIM3EN;
 
@@ -449,11 +466,11 @@ void myEXTI_Init()
 	/* EXTI2 line interrupts: set rising-edge trigger */
 	EXTI->RTSR |= (EXTI_RTSR_TR0 | EXTI_RTSR_TR2 | EXTI_RTSR_TR3);
 
-	/* Unmask EXTI0 (button) and EXTI2 (PB2) initially; keep EXTI3 (PB3) masked. Basically blocking PB3 from going into NVIC */
+	/* Unmask EXTI0 (allow button interrupt) and EXTI2 (PB2 Generator go) initially, keep EXTI3 (PB3 555 no) masked. Basically blocking PB3 from going into NVIC */
 	EXTI->IMR |= (EXTI_IMR_MR0 | EXTI_IMR_MR2);
 	EXTI->IMR &= ~(EXTI_IMR_MR3);
 
-	/* Assign EXTI0 interrupt priority = 1 in NVIC (note 0 and 1 are grouped, 2 and 3 are grouped, etc.) */
+	/* Assign EXTI0 interrupt priority = 1 in NVIC (note EXTI line 0 and 1 are grouped, 2 and 3 are grouped, etc.) */
 	NVIC_SetPriority(EXTI0_1_IRQn, 1);
 
     /* Assign EXTI2 interrupt priority = 0 in NVIC */
@@ -479,23 +496,23 @@ void EXTI0_1_IRQHandler()
             lastpress = now;
 
 		/* Stop timer and reset edge measurement state */
-			TIM2->CR1 &= ~TIM_CR1_CEN;
-			TIM2->CNT  = 0;
-			edgeCount  = 0;
+			TIM2->CR1 &= ~(TIM_CR1_CEN); // Turn off enable bit to stop timer
+			TIM2->CNT  = 0; // Set time to 0
+			edgeCount  = 0; // Restarting the edge count for the timer 2 freq measurement
 
 			if (activeChannel == 0)
 			{
 				activeChannel = 1;
-				EXTI->IMR &= ~EXTI_IMR_MR2; /* Mask PB2 ie dont allow it to get to NVIC (Disable Function Generator reading)*/
-				EXTI->PR = EXTI_PR_PR3;		/* Clear pending flag for PB3 */
-				EXTI->IMR |= EXTI_IMR_MR3;  /* Unmask PB3 */
+				EXTI->IMR &= ~(EXTI_IMR_MR2); 	/* Mask PB2 ie dont allow it to get to NVIC (Disable Function Generator reading)*/
+				EXTI->PR = EXTI_PR_PR3;		 	/* Clear pending flag for PB3 */
+				EXTI->IMR |= EXTI_IMR_MR3;   	/* Unmask PB3 */
 			}
 			else
 			{
 				activeChannel = 0;
-				EXTI->IMR &= ~EXTI_IMR_MR3; /* Mask PB3 ie dont allow it to get to NVIC (Disable 555 timer reading)*/
-				EXTI->PR = EXTI_PR_PR2;		/* Clear pending flag for PB2 */
-				EXTI->IMR |= EXTI_IMR_MR2;  /* Unmask PB2 */
+				EXTI->IMR &= ~(EXTI_IMR_MR3); 	/* Mask PB3 ie dont allow it to get to NVIC (Disable 555 timer reading)*/
+				EXTI->PR = EXTI_PR_PR2;			/* Clear pending flag for PB2 */
+				EXTI->IMR |= EXTI_IMR_MR2;  	/* Unmask PB2 */
 			}
         }
     }
@@ -580,10 +597,10 @@ void refresh_OLED( void )
     /* Select page 0 (ie display row 0)*/
     oled_Write_Cmd(0xB0);
 
-    /* Select starting SEG (column) */
+    /* Select starting SEG (column) slight offset */
     int current_col = 5;
 
-    /* Look through the buffer until we hit the \0 */
+    /* Go through the buffer until we hit the \0 */
     for( int i=0; Buffer[i] != '\0'; i++)
     {
     	/* Pull the int value of the character in ASCII form */
@@ -621,7 +638,7 @@ void refresh_OLED( void )
         }
 
 
-    snprintf( (char *)Buffer, sizeof( Buffer ), "R: %5u Ohms", Res );
+    snprintf( (char *)Buffer, sizeof( Buffer ), "R: %5u Ohms ", Res );
     oled_Write_Cmd(0xB3);
     current_col = 5;
     for( int i=0; Buffer[i] != '\0'; i++)
@@ -636,7 +653,7 @@ void refresh_OLED( void )
     	}
     }
 
-    snprintf( (char*) Buffer, sizeof( Buffer ), "F: %5u Hz", Freq );
+    snprintf( (char*) Buffer, sizeof( Buffer ), "F: %5u Hz ", Freq );
     oled_Write_Cmd(0xB4);
     current_col = 5;
     for( int i=0; Buffer[i] != '\0'; i++)
@@ -785,26 +802,19 @@ void oled_config( void )
 
 void myDAC_Init( void )
 {
-	/* Enable clock for GPIOA peripheral */
-	RCC->AHBENR |= RCC_AHBENR_GPIOAEN;
-	GPIOA->MODER &= ~GPIO_MODER_MODER4;
-
-	/* Set PA4 to Analog mode (11) */
-	GPIOA->MODER |= (GPIO_MODER_MODER4_0 | GPIO_MODER_MODER4_1);
-
-	/* Ensure no pull-up/pull-down for PA4 */
-	GPIOA->PUPDR &= ~GPIO_PUPDR_PUPDR4;
-
-	RCC->APB1ENR |= RCC_APB1ENR_DACEN;
-	DAC->CR |= DAC_CR_EN1;
+	RCC->APB1ENR |= RCC_APB1ENR_DACEN; // Enable DAC timer
+	DAC->CR |= DAC_CR_EN1; // Enable DAC conversion
 }
+
 
 void dac_Set_12Bit( uint16_t val )
 {
+	/*
 	if (val > 4095U)
    	{
 		val = 4095U;
     }
+	*/
     DAC->DHR12R1 = val;
 }
 
@@ -817,7 +827,7 @@ void myADC_Init( void ){
 	RCC->CR2 |= RCC_CR2_HSI14ON;                // Turn on HSI14 asynch clock
 	while ((RCC->CR2 & RCC_CR2_HSI14RDY) == 0); // Wait until HSI14 is ready
 
-    myADC_Disable();	//Configuration can only occur when the ADC is disabled first
+    myADC_Disable();	//Calibration can only occur when the ADC is disabled first
     myADC_Calibrate();	//Run calibration
 
     /* Configuration */
